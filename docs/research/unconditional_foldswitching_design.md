@@ -192,6 +192,34 @@
 
 **探针阶段结论链**：表示能力 ✓ → 无梯度 bug ✓ → 条件化机制 ✓（XCL1）→ 冻结 trunk 必要 ✓ → 可移植性梯度 ✓（XCL1>Mad2>RfaH）。**下一步真问题：预测式场学习（Stage B）+ 大切换的结构域帧条件化。**
 
+### 4.4 续² · 预测式条件化探针（2026-11-26，v7/v8，全局标量 mode + embedder 门控）
+
+承接 G「可部署 mode 特征须从 seq+mode 导出」：v7/v8 用**全局标量 mode**（s=0/1，**非 GT 几何**）测预测式条件化。
+
+**H. z_ij 是 IPA 的主导 steering 信号（用户诊断，代码核实）**
+- IPA attention logits = 3 路（scalar q·k + point q·k + **z_ij pair bias**，`commons.py` InvariantPointAttention）：z_ij 占 1/3 且是唯一编码残基对关系的项，还进 attention value。
+- folding head 的 z_ij 来自 trunk（`folding.py:137` 取 `representations['pair']`）。**只在 head 改 s_i 不动 z_ij → 撼动不了折叠图案**。
+
+**I. v7（head 单点门控）阴性**
+- GatedFusion 只改 head 输入 single_repr，z_ij 固定。lr1e-4×1200：mode0→fold0 **3.75** / mode1→fold1 **3.82** / mode1→fold0 **3.75** Å，**无分离、坍缩 fold0**。证实 H。
+
+**J. v8（embedder 输出 adaLN 门控）阳性 —— 首个预测式条件化成功**
+- 用户改 v8：GatedFusion 移到 **embedder 输出**门控 MSA 表示 m（经 trunk 传入 z_ij）；adaLN 式 `x + x_norm·tanh(g_scale)·g + tanh(g_shift)·g`，`g_scale/g_shift` 读 **`x_norm_i`（逐残基内容）**。
+- **uniform lr1e-4 × 600 步**：mode0→fold0 **2.81** / mode1→fold1 **2.67** / mode1→fold0 **4.06** Å，**分离 1.4 Å，mode1 转向 fold1** ✓。
+- **用全局标量 mode（s=1），非 GT 场/扭角** → 预测式、可部署（推理只需 seq + mode 旗标），比 v6 oracle 更进一步。
+
+**K. 修正「标量 mode 注定不行」的过度结论**
+- 曾据旧版 `sigmoid(W_g·s)` 的均匀性断言标量 mode 特征不可行——**被 v8 实验证伪**。新版 adaLN 门控的调制经 `x_norm_i` 是**残基特异**的：标量 mode 提供「开关」，残基内容决定「哪些残基响应多少」，网络可学出靶向。
+- 真正起作用的组合：**embedder 注入（达 z_ij）+ adaLN 内容依赖调制 + 适中 uniform lr**。
+
+**L. lr 稳定性经验**
+- uniform **1e-4 是甜区**（稳定且切换）；uniform 1e-3 失稳（预训练 embedder/head 被猛训扰动）；**gating 单独高 lr（1e-3）反而更差**（mode1 loss 0.36 > uniform 0.3435，均匀过调制）——分组非必需，「新模块高 lr」的迁移学习直觉在此不成立。
+- gating 健康监控量：Cond Flip Diff（mode0/1 输出差）、Update/Input Ratio（tanh 限幅）、Emb CosSim（无坍缩）。
+
+**M. 局限与待办**
+- 仍单蛋白（XCL1）拟合，**跨序列泛化（Stage B）未验证**；uniform 1e-4 稳定性复跑进行中。
+- **待厘清**：之前各版失败的确切归因（注入点 vs lr vs 门控形式）需控制变量进一步分离。
+
 ### 4.5 无条件采样 = 混合采样（mode + 条件生成），非直接 FM 边缘
 
 **张力**：首要目标是无条件多模采样，但连续 FM 在多模上会平均塌缩（§5.1）。
