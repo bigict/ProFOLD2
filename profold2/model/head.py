@@ -461,10 +461,10 @@ class FoldingHead(nn.Module):
       structure_module_heads,
       point_value_dim=8,
       qkv_use_bias=False,
-      fape_min=1e-6,
       fape_max=10,
       fape_z=10,
       fape_epsilon=1e-4,
+      fape_deadzone=None,
       fape_backbone_clamp_ratio=1.0,
       fape_sidechain_clamp_ratio=1.0,
       dropout=.0,
@@ -482,10 +482,11 @@ class FoldingHead(nn.Module):
         position_scale=position_scale
     )
 
-    self.fape_min = fape_min
     self.fape_max = fape_max
     self.fape_z = fape_z
     self.fape_epsilon = fape_epsilon
+    assert not exists(fape_deadzone) or fape_deadzone > 0
+    self.fape_deadzone = fape_deadzone
     self.fape_backbone_clamp_ratio = fape_backbone_clamp_ratio
     self.fape_sidechain_clamp_ratio = fape_sidechain_clamp_ratio
 
@@ -545,6 +546,7 @@ class FoldingHead(nn.Module):
             true_points,
             frames_mask,
             self.fape_max,
+            clamp_deadzone=self.fape_deadzone,
             clamp_ratio=clamp_ratio,
             dij_weight=dij_weight,
             use_weighted_mask=batch.get('coord_plddt_use_weighted_mask', False),
@@ -605,6 +607,7 @@ class FoldingHead(nn.Module):
           points_to_fape_shape(true_points),
           mask_to_fape_shape(point_mask),
           self.fape_max,
+          clamp_deadzone=self.fape_deadzone,
           clamp_ratio=self.fape_sidechain_clamp_ratio,
           dij_weight=dij_weight,
           use_weighted_mask=batch.get('coord_plddt_use_weighted_mask', False),
