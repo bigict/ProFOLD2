@@ -10,7 +10,7 @@
 1. **模型能表示替代 fold**，~2 Å 地板是 FAPE 局部帧损失几何，**非 bug、非容量不足**。
 2. **条件化机制成立但有边界**：冻结 trunk + 逐残基 switching 场 adaLN-Zero 可转向替代 fold（XCL1 2.28 Å）；**大幅刚体结构域切换需生成式解码器**。
 3. **建成 fold-switcher 挖掘管线**（混合双聚类）：**14,083 switchers**，钙调蛋白类假阳正确排除，全保留 407,890 条目（fold0/fold1 训练底座）。Porter 已知 93 对中 **25 对结构缺库 + 3 对无共同残基（28/93 库不可用），65 对可用**；可用对 swSS 判据上限 **70.8%（46/65）**。
-4. **AFDB 增广路线确定**：Foldseek 结构搜索 AFDB（已在 192 核/1.5T 机器下载），per-mode 归类 + 主链-only 构造，喂方向2 FM 解码器。
+4. **AFDB 增广数据已产出**：Foldseek 全量搜索完成（1.68M 命中，fold0 919k/fold1 760k，TM 均值 0.87），第一阶段 curation 后 **~1.16M** per-mode 伪标签（TM≥0.7、每 switcher 封顶 200），待主链构造喂方向2 FM。
 
 ---
 
@@ -62,7 +62,15 @@
 
 **路线**：PDB 挖掘 fold0/fold1 模板 → Foldseek 结构搜索 AFDB → per-mode 归类（像 fold0→fold0，像 fold1→fold1）→ 主链-only 构造（§4.3）→ 增广训练数据 → FM 条件生成器。
 
-**数据**：AFDB 已下载于独立机器（**192 核 + 1.5T 内存**，适合 Foldseek 全量搜索），待提供访问。
+**机器**：dnode22（ssh dbu@inode22，**192 核 / 2T 内存**），Foldseek + AFDB DB（afdb 全量 214M / afdb50 代表 53.7M）。
+
+**全量搜索完成**（27,007 模板 vs afdb50，TM-align，~8.7h）：
+- **1,679,967 命中** per-mode 归类：**fold0 919,484 / fold1 760,483**，**双 fold 冲突 0**（每蛋白干净归一 fold）。
+- 质量高：**TM 均值 0.87 / 中位 0.89，coverage 均值 0.96**；10,483 switcher 有命中。
+
+**第一阶段 curation**（TM≥0.7 + 每 switcher/fold 封顶 200 均衡）：
+- fold0 919,484 → **622,694**（9,264 switcher）；fold1 760,483 → **534,908**（8,813 switcher）；合计 **~1.16M**。
+- 暂不去 ortholog 冗余（留待训练采样）；**不下载 AFDB PDB**，主链如需从 Foldseek afdb_ca 重建。
 
 **Caveat**（§4.2）：AFDB 命中是**伪标签**（预测结构），降权 + identity 门控；结构相似≠保证切换；per-mode 增广 ≠ 新 switcher 发现（新 switcher 需同时匹配两折叠）。
 
@@ -70,10 +78,10 @@
 
 ## 五、下一步
 
-1. **Curation**：UniProt 同蛋白过滤（砍 ortholog）+ 合并过分裂簇。
-2. **AFDB 增广**：提取 fold0/fold1 模板 + Foldseek 搜索脚本（待机器）。
+1. **Curation**：合并过分裂簇；ortholog 去重暂缓（训练采样处理）。
+2. **AFDB 增广**：~~搜索~~已完成（~1.16M curated）；下一步主链-only 构造（Foldseek afdb_ca，不下载）→ FM 训练数据。
 3. **方向2 FM 解码器**：多 fold1 生成（大幅结构域切换 + 多模态）。
-4. 挖掘管线开 PR；实验结论补入设计文档。
+4. 挖掘管线 PR #465 已开；设计文档 §4.4/§4.7 已补（待推送 PR #452）。
 
 ---
 
