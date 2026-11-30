@@ -162,7 +162,8 @@ triad 表自带 AF3 置信度特征，因此**无需结构预测、纯 CPU 表�
 - **以服务器重跑为准**：远端 `python3`（pyarrow 23.0.0）复现出 **0.920 / 0.809**，与本机（26.0.1）完全一致；仅从导出的 CSV 重算得 0.9199。结果不依赖机器、reader 版本或 parquet/CSV 路径。
 - 服务器上共 **5 脚本 + 6 CSV + 4 parquet**，五个脚本均可独立跑通。TCRvdb 位于 `data/tcrvdb/`（700/600），**不在 `csv/`**。
 - **2026-11-30**：`normalize.py` 与 24 列的 `triads_pdb_validation.csv` 已同步至服务器（md5 `a661ff5c…` / `40ac95a0…`）。验证方式是**在服务器上导出到临时目录**再比对，重生成与已上传**字节一致**，且服务器 `csv/` 四张兄弟表 md5 复查后全部未变。
-- 五个脚本（`collect.py` / `normalize.py` / `baseline_auc.py` / `prp_activation.py` / `tcrvdb.py`）已提交至分支 **`tcr-bench` @ `5525b95`** 作为代码备份，不开 PR、不合入 main。八次提交全部为快进：`9cfc0f2` → `41bf131`（IEDB 打分 + 本周报）→ `7bb5025`（PRP 导出）→ `062eb2a`（周报补 PRP）→ `9b84c7d`（采用 12）→ `bb89938`（TCRvdb 导出器）→ `5ee474c`（周报补 TCRvdb）→ `5525b95`（链级 PDB 标注）。每次推送后均核对 `origin/main` 仍为 `94e03c6` 未被触碰，且该分支无 PR。
+- 五个脚本（`collect.py` / `normalize.py` / `baseline_auc.py` / `prp_activation.py` / `tcrvdb.py`）已提交至分支 **`tcr-bench`（见分支最新提交）** 作为代码备份，不开 PR、不合入 main。历次提交**全部为快进，无 force**。每次推送后均核对 `origin/main` 仍为 `94e03c6` 未被触碰，且该分支无 PR。
+  > 此处不写具体 SHA：本周报自身就在该分支上，任何写死的 tip 都会在提交本报告后立即过期。提交历史用 `git log --oneline tcr-bench` 查看。
 - 数据、`csv/` 与 venv 由 `.gitignore` 排除，可完全重建；**六张 CSV 全部不入库**。远端 tree 查询确认 `tcr_bench/data` 与 `tcr_bench/csv` 下路径数为 **0**。
 
 ## 5. 已知问题 / 下周
