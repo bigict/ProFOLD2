@@ -100,26 +100,38 @@ DOI `10.1016/j.immuni.2026.09.007`。**申请已获批，数据已下载并导�
 
 ### 2e. pdb_validation 链级 PDB 溯源标注 — 2026-11-30
 
-`triads_pdb_validation.csv` 由 16 列扩到 **24 列**，新增 `pdb`、`pdb_date`、五个 `*_pdb_id`、`pdb_id_source`。
+`triads_pdb_validation.csv` 由 16 列扩到 **26 列**：`pdb`、`pdb_date`、五个 `*_pdb_id`、`pdb_id_source`，以及 `tcr_pdb`、`tcr_pdb_id_source`。
 
-**源表结构**：每个 cognate triad 对应**一个** PDB 条目，五条链的作者链字母分别记在 `peptide_segid` / `mhc_1_segid` / `mhc_2_segid` / `tcr_1_segid` / `tcr_2_segid`。所以链级标识就是 **`<pdb>_<segid>`**，例如 `8wte_J`（肽）、`8wte_H`（MHC-I）、`8wte_I`（B2M）、`8wte_A`（TCRα）、`8wte_B`（TCRβ）—— 五条链同源，不是五个不同结构。
+**源表结构**：每个 cognate triad 对应**一个** PDB 条目，五条链的作者链字母记在 `*_segid`。链级标识就是 **`<pdb>_<segid>`**，如 `8wte_J`（肽）、`8wte_H`（MHC-I）、`8wte_I`（B2M）、`8wte_A`（TCRα）、`8wte_B`（TCRβ）。
 
-**181 个置换 non-cognate 行在源表里 `pdb=None`**，但其 p:MHC 仍是已知抗原，故按 `(peptide, mhc_1_name, mhc_2_name)` join cognate 行补上 p:MHC 三条链：
+**ProTCR 列 → 链 → id 列的对应**（全部 197 行逐格验证）：
 
-| `pdb_id_source` | 行数 | 含义 |
-|---|---:|---|
-| `triad` | **16** | 源表原值，**五条链齐全** |
-| `antigen_join` | **151** | join 所得，唯一 entry |
-| `antigen_join_ambiguous` | **30** | 该抗原对应 2 个 entry，**全部保留** |
+| ProTCR 列 | 源链 | id 列 |
+|---|---|---|
+| `Antigen` | peptide | `peptide_pdb_id` |
+| **`MHC_str`** | **mhc_1**（重链，I 类**不含 B2M**） | **`mhc_1_pdb_id`** |
+| `TCRA` | tcr_1 = alpha | `tcr_1_pdb_id` |
+| `TCRB` | tcr_2 = beta | `tcr_2_pdb_id` |
+| — | mhc_2 = B2M | `mhc_2_pdb_id`（无对应输入列） |
 
-**结果：197/197 行都有 p:MHC 三条链的 id**，逐行逐链从 parquet 重新推导比对 **0 处不符**。
+**181 个置换 non-cognate 行在源表里 `pdb=None`**，用**两条互相独立的回溯**补齐：
 
-⚠️ **两条必须随数字一起传下去的限定：**
+| 侧 | 匹配键 | 溯源列 | 唯一 | 多候选 | 源表原值 |
+|---|---|---|---:|---:|---:|
+| p:MHC | `(peptide, mhc_1_name, mhc_2_name)` | `pdb_id_source` | 151 | 30 | 16 |
+| TCR | **`(tcr_1_seq, tcr_2_seq)` 精确序列** | `tcr_pdb_id_source` | 156 | 25 | 16 |
 
-1. **歧义未消解，是显式保留。** `VVGAVGVGK` 在 A\*11:01 下有 `8wte`/`8wul`、在 A\*11:100 下有 `8i5c`/`8i5d`，共影响 30 行。所有候选按排序后 `;` 拼接，`pdb` / `pdb_date` / 各链 id **顺序一致**（如 `8wte_J;8wul_Q`）。**要单一结构来源就筛 `pdb_id_source == 'triad'`。**
-2. **join 只继承 p:MHC 三条链，TCR 两列留空。** non-cognate 的 TCR 是置换来的，候选行里的 TCR segid 属于**另一个受体**，填进去就是错误归属。已断言验证 181 行 TCR 侧全空。
+**结果：197/197 行五条链全部有来源**，逐行逐链从 parquet 重新推导（两条 lookup 都重算）比对 **0 处不符**。
 
-**下游用途**：可按链回查晶体结构做误差归因（如界面 PAE 高的行是否对应特定结构来源），也可按 `pdb` 分组检查是否有单一结构主导某个抗原的 AUC。
+**关键认识：置换是在本验证集内部做的。** 181 个负样本的 TCR 全部取自本表 16 个 cognate 行提供的 **14 个不同 TCR 对**（命中率 100%），且**供体抗原与受体抗原无一相同** —— 符合置换负样本的定义。所以 TCR 的结构来源并非不可知，只是**不能从 p:MHC 候选行继承**（那属于另一个受体），必须按 TCR 自己的序列去查。
+
+⚠️ **三条必须随数字一起传下去的限定：**
+
+1. **p:MHC 与 TCR 来源是两列，且必然不同。** 已断言：16 个 cognate 行 `pdb == tcr_pdb`；**181 个 non-cognate 行 `pdb != tcr_pdb`**。例：抗原 TSTLQEQIGW 的 p:MHC 来自 `8f5a`，而 TCR 来自 `8wte`。**这个差异正是"负样本"的本质**，现在表里直接可读。
+2. **歧义未消解，是显式保留。** p:MHC 侧 `VVGAVGVGK` 有 `8wte`/`8wul`、`8i5c`/`8i5d`（30 行）；TCR 侧同一受体解了两个近似肽复合物 `8enh`/`8eo8`、`8gom`/`8gon`（25 行）。全部候选按排序 `;` 拼接，各列顺序一致。**要单一来源就筛两侧都是 `triad` 的 16 行。**
+3. **`MHC_str` 只对应 mhc_1。** I 类不拼 B2M（已验证 197/197 等于 `mhc_1_seq`，0 行等于拼接）。查 MHC 结构来源看 `mhc_1_pdb_id`，**不是** `mhc_2_pdb_id`。
+
+**下游用途**：按链回查晶体结构做误差归因；按 `pdb` 或 `tcr_pdb` 分组检查是否有单一结构主导某抗原的 AUC；对负样本可分别考察 p:MHC 侧与 TCR 侧的结构熟悉度。
 
 ## 3. AF3 基线复现（核心结果）
 
@@ -161,7 +173,7 @@ triad 表自带 AF3 置信度特征，因此**无需结构预测、纯 CPU 表�
 - 数据与脚本已传至计算服务器 `ProTCR_data/woods2026/`，六文件 md5 一致。
 - **以服务器重跑为准**：远端 `python3`（pyarrow 23.0.0）复现出 **0.920 / 0.809**，与本机（26.0.1）完全一致；仅从导出的 CSV 重算得 0.9199。结果不依赖机器、reader 版本或 parquet/CSV 路径。
 - 服务器上共 **5 脚本 + 6 CSV + 4 parquet**，五个脚本均可独立跑通。TCRvdb 位于 `data/tcrvdb/`（700/600），**不在 `csv/`**。
-- **2026-11-30**：`normalize.py` 与 24 列的 `triads_pdb_validation.csv` 已同步至服务器（md5 `a661ff5c…` / `40ac95a0…`）。验证方式是**在服务器上导出到临时目录**再比对，重生成与已上传**字节一致**，且服务器 `csv/` 四张兄弟表 md5 复查后全部未变。
+- **2026-11-30**：`normalize.py` 与 26 列的 `triads_pdb_validation.csv` 已同步至服务器（md5 `2bb3d7a2…` / `072daacd…`）。验证方式是**在服务器上导出到临时目录**再比对，重生成与已上传**字节一致**，五条链溯源计数一致（197/197），且服务器 `csv/` 四张兄弟表 md5 复查后全部未变。
 - 五个脚本（`collect.py` / `normalize.py` / `baseline_auc.py` / `prp_activation.py` / `tcrvdb.py`）已提交至分支 **`tcr-bench`（见分支最新提交）** 作为代码备份，不开 PR、不合入 main。历次提交**全部为快进，无 force**。每次推送后均核对 `origin/main` 仍为 `94e03c6` 未被触碰，且该分支无 PR。
   > 此处不写具体 SHA：本周报自身就在该分支上，任何写死的 tip 都会在提交本报告后立即过期。提交历史用 `git log --oneline tcr-bench` 查看。
 - 数据、`csv/` 与 venv 由 `.gitignore` 排除，可完全重建；**六张 CSV 全部不入库**。远端 tree 查询确认 `tcr_bench/data` 与 `tcr_bench/csv` 下路径数为 **0**。
@@ -234,4 +246,4 @@ tcr_bench/.venv/bin/python tcr_bench/tcrvdb.py
 
 **三张表三种标签语义**（结合 / 激活 / 功能验证），**三种 TCR 链范围**（胞外域 / CDR3β / V 域）—— 跨表比较前必须先看这两列。
 
-**只有 `triads_pdb_validation` 带链级 PDB 溯源**（24 列，见 §2e）：`pdb_id_source == 'triad'` 的 16 行是源表原值且五链齐全；`antigen_join*` 的 181 行只有 p:MHC 三条链，其中 30 行为多候选 `;` 拼接。其余五张表无此列。
+**只有 `triads_pdb_validation` 带链级 PDB 溯源**（26 列，见 §2e）：**197/197 行五条链全有来源**。p:MHC 与 TCR 是两条独立回溯（`pdb_id_source` / `tcr_pdb_id_source`），负样本两侧必然指向不同 entry。要单一结构来源就筛两侧都是 `triad` 的 16 行；多候选行（p:MHC 30 / TCR 25）为 `;` 拼接。其余五张表无此列。
