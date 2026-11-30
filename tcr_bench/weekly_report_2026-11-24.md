@@ -1,6 +1,6 @@
 # 工作周报 · TCR-pMHC 特异性评估基准搭建
 
-**日期**：2026-11-24，2026-11-25 补充 TCRvdb（§2d）
+**日期**：2026-11-24；2026-11-25 补充 TCRvdb（§2d）；2026-11-30 补充链级 PDB 溯源（§2e）
 **项目**：ProFOLD2 / DSW+Fitness
 **说明**：本文所有数字均在本机重新核验（CSV 重新解析、基线脚本重跑、磁盘文件清点、PRP 与 TCRvdb 均与源表逐字段比对），非引用历史记录。
 
@@ -90,11 +90,36 @@ DOI `10.1016/j.immuni.2026.09.007`。**申请已获批，数据已下载并导�
 ⚠️ **两点必须标注：**
 
 1. **序列范围与 Woods 不同。** TCRvdb 的 `full_seq_*` 实为 **V 域**（α 103–121、β 109–122 aa），而 Woods 的 `tcr_1_seq` 187–274、`tcr_2_seq` 238–320 是**完整胞外域**。`tcr_chain_scope='v_domain_only'` 逐行标注。**不阻塞运行，但跨数据集比数字时必须带上这个 caveat。**
-2. **许可禁止再分发。** 原文：*"Redistribution or public sharing of the dataset, in whole or in part, is not permitted without explicit permission from the authors."* 因此该表**不入 git、不传共享服务器**，导出默认落 `data/tcrvdb/` 而非 `csv/`（后者是待上传集合）。脚本 docstring、运行输出、以及每一行的 `licence` 列都写明了这条禁令；已用 `git check-ignore` 与远端 tree 查询确认 GitHub 上 `data/`、`csv/` 路径数为 **0**。使用时须引用上述 DOI。
+2. **许可禁止再分发。** 原文：*"Redistribution or public sharing of the dataset, in whole or in part, is not permitted without explicit permission from the authors."* 因此该表**永不入 git**，导出默认落 `data/tcrvdb/` 而非 `csv/`（后者是批量上传集合，隔离开着才不会被后续传输顺手带走）。脚本 docstring、运行输出、以及每一行的 `licence` 列都写明了这条禁令；已用 `git check-ignore` 与远端 tree 查询确认 GitHub 上 `data/`、`csv/` 路径数为 **0**。使用时须引用上述 DOI。
+
+**2026-11-25 更新：已上传至本组计算服务器。** 用户判断该服务器属本组自有基础设施（「上传吧，服务器是我们自己的」），据此上传 `tcrvdb.py` 与两份 CSV（2.4 MB）至 `ProTCR_data/woods2026/data/tcrvdb/`，并将**目录设为 700、文件设为 600**，把可读范围压到该账号。三份 md5 与本机一致，服务器重跑后导出**字节不变**。**残留说明**：登录账号属组内同事、目录在共享文件系统上，而许可是按实名申请人授予的，组内可读属用户自行判断的范围内使用，不是公开分享。
 
 **ambiguous 处理（已定）**：2,034 行全部导出，`label_state ∈ {pos, neg, ambiguous}`，`y = 1.0 / 0.0 / 0.5`。**`y=0.5` 只是让 ProTCR 的 float 解析不报错的占位值，不是软标签**；算 AUC 前必须先 `label_state != 'ambiguous'`，严格版为 **1,782 行**（910+872），5 个抗原仍全部有正负。
 
 **获取方式的技术要点**（供再次申请时参考）：门户 `/download/<token>` 是**前端 SPA 路由**，直接 GET 只返回 index.html 且**不消耗额度**。真实接口为 `GET /api/download/<token>/info`（只读，返回 `used_at` / `expires_at`）与 **`POST /api/download/<token>/file`**。链接 **7 天单次有效**，本次已消耗，原始 CSV 需自行备份。
+
+### 2e. pdb_validation 链级 PDB 溯源标注 — 2026-11-30
+
+`triads_pdb_validation.csv` 由 16 列扩到 **24 列**，新增 `pdb`、`pdb_date`、五个 `*_pdb_id`、`pdb_id_source`。
+
+**源表结构**：每个 cognate triad 对应**一个** PDB 条目，五条链的作者链字母分别记在 `peptide_segid` / `mhc_1_segid` / `mhc_2_segid` / `tcr_1_segid` / `tcr_2_segid`。所以链级标识就是 **`<pdb>_<segid>`**，例如 `8wte_J`（肽）、`8wte_H`（MHC-I）、`8wte_I`（B2M）、`8wte_A`（TCRα）、`8wte_B`（TCRβ）—— 五条链同源，不是五个不同结构。
+
+**181 个置换 non-cognate 行在源表里 `pdb=None`**，但其 p:MHC 仍是已知抗原，故按 `(peptide, mhc_1_name, mhc_2_name)` join cognate 行补上 p:MHC 三条链：
+
+| `pdb_id_source` | 行数 | 含义 |
+|---|---:|---|
+| `triad` | **16** | 源表原值，**五条链齐全** |
+| `antigen_join` | **151** | join 所得，唯一 entry |
+| `antigen_join_ambiguous` | **30** | 该抗原对应 2 个 entry，**全部保留** |
+
+**结果：197/197 行都有 p:MHC 三条链的 id**，逐行逐链从 parquet 重新推导比对 **0 处不符**。
+
+⚠️ **两条必须随数字一起传下去的限定：**
+
+1. **歧义未消解，是显式保留。** `VVGAVGVGK` 在 A\*11:01 下有 `8wte`/`8wul`、在 A\*11:100 下有 `8i5c`/`8i5d`，共影响 30 行。所有候选按排序后 `;` 拼接，`pdb` / `pdb_date` / 各链 id **顺序一致**（如 `8wte_J;8wul_Q`）。**要单一结构来源就筛 `pdb_id_source == 'triad'`。**
+2. **join 只继承 p:MHC 三条链，TCR 两列留空。** non-cognate 的 TCR 是置换来的，候选行里的 TCR segid 属于**另一个受体**，填进去就是错误归属。已断言验证 181 行 TCR 侧全空。
+
+**下游用途**：可按链回查晶体结构做误差归因（如界面 PAE 高的行是否对应特定结构来源），也可按 `pdb` 分组检查是否有单一结构主导某个抗原的 AUC。
 
 ## 3. AF3 基线复现（核心结果）
 
@@ -135,8 +160,9 @@ triad 表自带 AF3 置信度特征，因此**无需结构预测、纯 CPU 表�
 
 - 数据与脚本已传至计算服务器 `ProTCR_data/woods2026/`，六文件 md5 一致。
 - **以服务器重跑为准**：远端 `python3`（pyarrow 23.0.0）复现出 **0.920 / 0.809**，与本机（26.0.1）完全一致；仅从导出的 CSV 重算得 0.9199。结果不依赖机器、reader 版本或 parquet/CSV 路径。
-- 服务器上共 **4 脚本 + 5 CSV + 4 parquet**，四个脚本均可独立跑通。**TCRvdb 不在服务器上**（许可禁止再分发）。
-- 五个脚本（`collect.py` / `normalize.py` / `baseline_auc.py` / `prp_activation.py` / `tcrvdb.py`）已提交至分支 **`tcr-bench` @ `bb89938`** 作为代码备份，不开 PR、不合入 main。六次提交全部为快进：`9cfc0f2` → `41bf131`（IEDB 打分 + 本周报）→ `7bb5025`（PRP 导出）→ `062eb2a`（周报补 PRP）→ `9b84c7d`（采用 12）→ `bb89938`（TCRvdb 导出器）。每次推送后均核对 `origin/main` 仍为 `94e03c6` 未被触碰，且该分支无 PR。
+- 服务器上共 **5 脚本 + 6 CSV + 4 parquet**，五个脚本均可独立跑通。TCRvdb 位于 `data/tcrvdb/`（700/600），**不在 `csv/`**。
+- **2026-11-30**：`normalize.py` 与 24 列的 `triads_pdb_validation.csv` 已同步至服务器（md5 `a661ff5c…` / `40ac95a0…`）。验证方式是**在服务器上导出到临时目录**再比对，重生成与已上传**字节一致**，且服务器 `csv/` 四张兄弟表 md5 复查后全部未变。
+- 五个脚本（`collect.py` / `normalize.py` / `baseline_auc.py` / `prp_activation.py` / `tcrvdb.py`）已提交至分支 **`tcr-bench` @ `5525b95`** 作为代码备份，不开 PR、不合入 main。八次提交全部为快进：`9cfc0f2` → `41bf131`（IEDB 打分 + 本周报）→ `7bb5025`（PRP 导出）→ `062eb2a`（周报补 PRP）→ `9b84c7d`（采用 12）→ `bb89938`（TCRvdb 导出器）→ `5ee474c`（周报补 TCRvdb）→ `5525b95`（链级 PDB 标注）。每次推送后均核对 `origin/main` 仍为 `94e03c6` 未被触碰，且该分支无 PR。
 - 数据、`csv/` 与 venv 由 `.gitignore` 排除，可完全重建；**六张 CSV 全部不入库**。远端 tree 查询确认 `tcr_bench/data` 与 `tcr_bench/csv` 下路径数为 **0**。
 
 ## 5. 已知问题 / 下周
@@ -144,9 +170,10 @@ triad 表自带 AF3 置信度特征，因此**无需结构预测、纯 CPU 表�
 1. **II 类 MHC 编码未验证**：ProTCR 只接受单条 `MHC_str`，CRESTA 全为 II 类，目前用 α+β 拼接（388–391 aa）。能否通过 `aligned_ratio ≥ 0.85` 过滤**尚未实测**，是跑通前的首要风险。
 2. **基线特征身份为数值吻合，非确认**：论文可达文本未点名具体特征，扫描 14 个候选后取最接近者。
 3. **IEDB 正样本数与论文有差**：8,096 / 1,668 vs 论文 7,702 / 1,625（差 394 / 43），而**负样本数完全一致**（157,025 / 33,628）。差异只在正样本侧，疑为论文的同源排除步骤，未证实。
-4. **TCRvdb 只能在本机跑**：数据已获得并导出（§2d），但许可禁止再分发，**不能上传共享服务器**。若要在服务器上评估这 2,034 行，需先取得作者书面许可，或改在你本人独占的环境里跑。这是目前唯一的高质量功能验证集，值得优先解决其运行位置问题。
+4. **TCRvdb 的再分发边界**：数据已获得、已导出、已上传本组服务器（700/600，见 §2d），运行位置问题已解决。**仍禁止公开分享与入 git**；若将来要给组外合作者或随论文发布，需先取得作者书面许可。这是目前唯一的高质量功能验证集。
 5. **PRP 缺 TCR 全长**：GitHub 与 Dryad 都只给 CDR3β，`TCRA` 只能留空。若要跑完整 ProTCR 输入，需从 Supplementary Table 1 或作者处补全长 α/β。在补齐前，该表的结果受 **0.955 准确率上限**约束（见 §2c）。
 6. **第三篇已排除**：NeoDisc（Huber et al., *Nat Biotechnol* 2024，DOI `10.1038/s41587-024-02420-y`）。四张补充表逐单元格扫描 `CDR`/`TRAV`/`TRBV`/`TCR` **命中 0**；它做的是**肽层面新抗原优先级排序**，不是 TCR 特异性。S4 仅 63 条肽 / 5 个病人，且文章为 **CC BY-NC-ND 4.0**（禁止分发改编材料）。其唯一可用切片是 12 条 tumor-rejection 验证肽，但属另一任务，且其筛选引用 IEDB，与我们已有池重叠，不构成独立留出集。
+7. **`normalize.py` 全量重跑会覆盖兄弟表**：该脚本一次写四张表，只改一张时若直接重跑，会连带重写 `iedb_I` / `iedb_II`。11-30 曾因此覆盖过这两份本地文件（覆盖后的值等于服务器已验证的 canonical 输出，但改前状态无法复原）。**正确做法：`--out` 指向临时目录，再只替换目标文件** —— §2e 的链级标注即按此执行，四张兄弟表 md5 未变。
 
 ## 附：数据完整性的一处修正
 
@@ -174,6 +201,10 @@ python3 tcr_bench/collect.py
 python3 -m venv tcr_bench/.venv
 tcr_bench/.venv/bin/pip install pyarrow
 tcr_bench/.venv/bin/python tcr_bench/normalize.py --mhc2 concat --iedb
+#    注意：一次写四张表。只想更新其中一张时，用 --out 指向临时目录再单独替换，
+#    否则会连带重写 iedb_I / iedb_II（见 §5 第 7 条）：
+#      ... normalize.py --mhc2 concat --out /tmp/one && \
+#      cp /tmp/one/triads_pdb_validation.csv tcr_bench/csv/
 
 # 3. 复现 AF3 基线 AUC（两个留出集）
 tcr_bench/.venv/bin/python tcr_bench/baseline_auc.py
@@ -201,3 +232,5 @@ tcr_bench/.venv/bin/python tcr_bench/tcrvdb.py
 | `triads_tcrvdb` | 2,034 | **V 域 α+β** | **功能验证** | `epitope_id`（5） | **✗ 禁** |
 
 **三张表三种标签语义**（结合 / 激活 / 功能验证），**三种 TCR 链范围**（胞外域 / CDR3β / V 域）—— 跨表比较前必须先看这两列。
+
+**只有 `triads_pdb_validation` 带链级 PDB 溯源**（24 列，见 §2e）：`pdb_id_source == 'triad'` 的 16 行是源表原值且五链齐全；`antigen_join*` 的 181 行只有 p:MHC 三条链，其中 30 行为多候选 `;` 拼接。其余五张表无此列。
