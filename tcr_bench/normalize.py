@@ -64,13 +64,23 @@ COLS = PROTCR_COLS + OUR_COLS
 # cognate rows on (peptide, mhc_1_name, mhc_2_name). Two antigens map to TWO
 # entries each (VVGAVGVGK with A*11:01 -> 8wte/8wul, with A*11:100 -> 8i5c/8i5d),
 # affecting 30 rows: every candidate is kept, ';'-joined in a shared order, and
-# flagged rather than silently reduced to one. TCR chains stay empty on those
-# rows because a permuted TCR's own structure is not recorded anywhere.
-# `pdb_id_source` separates source values from joined ones.
+# flagged rather than silently reduced to one.
+#
+# A p:MHC-joined row may NOT inherit the candidate's TCR segids -- those describe a
+# different receptor. The TCR is traced SEPARATELY, by exact (alpha, beta) sequence
+# match against the cognate rows: the permutation draws its TCRs from this very
+# validation set, so all 181 are found among 14 distinct pairs. Two pairs were
+# solved against two near-identical peptides each (8eo8/8enh, 8gon/8gom), leaving
+# 25 rows with two candidates; all kept ';'-joined.
+#
+# So p:MHC and TCR provenance are independent: on a non-cognate row they usually
+# point at DIFFERENT entries, which is exactly what makes it a negative.
+# `pdb_id_source` describes the p:MHC side, `tcr_pdb_id_source` the TCR side.
 PDB_CHAINS = ['peptide', 'mhc_1', 'mhc_2', 'tcr_1', 'tcr_2']
 PMHC_CHAINS = ['peptide', 'mhc_1', 'mhc_2']
+TCR_CHAINS = ['tcr_1', 'tcr_2']
 PDB_COLS = (['pdb', 'pdb_date'] + [c + '_pdb_id' for c in PDB_CHAINS]
-            + ['pdb_id_source'])
+            + ['pdb_id_source', 'tcr_pdb', 'tcr_pdb_id_source'])
 
 
 def short_id(*parts):
@@ -108,13 +118,15 @@ def load(name, rel, mhc2):
     want += [c for c in ['pdb', 'pdb_date'] + [x + '_segid' for x in PDB_CHAINS]
              if c in schema]
   src = pq.read_table(path, columns=want).to_pylist()
-  by_antigen = collections.defaultdict(list)
+  by_antigen, by_tcr = collections.defaultdict(list), collections.defaultdict(list)
   if name == 'pdb_validation':
     for r in src:
       if r['cognate'] and r.get('pdb'):
         by_antigen[(r['peptide'], r['mhc_1_name'], r['mhc_2_name'])].append(r)
-    for v in by_antigen.values():
-      v.sort(key=lambda x: x['pdb'])
+        by_tcr[(r['tcr_1_seq'], r['tcr_2_seq'])].append(r)
+    for d in (by_antigen, by_tcr):
+      for v in d.values():
+        v.sort(key=lambda x: x['pdb'])
   rows, skipped = [], 0
   for r in src:
     assert r['tcr_1_chain'] == 'alpha' and r['tcr_2_chain'] == 'beta', r['job_name']
@@ -146,18 +158,25 @@ def load(name, rel, mhc2):
       row['pdb_date'] = ';'.join(
           c['pdb_date'].strftime('%Y-%m-%d') if hasattr(c['pdb_date'], 'strftime')
           else str(c['pdb_date'] or '') for c in cands)
-      # A joined row may only inherit the p:MHC chains: its TCR is permuted, so
-      # the candidate's TCR segids belong to a different receptor.
-      allowed = PDB_CHAINS if origin == 'triad' else PMHC_CHAINS
+      # The p:MHC candidates may only supply the p:MHC chains; their TCR segids
+      # describe a different receptor. Trace the TCR by its own sequence instead.
+      if origin == 'triad':
+        tcands, torigin = [r], 'triad'
+      else:
+        tcands = by_tcr.get((r['tcr_1_seq'], r['tcr_2_seq']), [])
+        torigin = ('tcr_seq_match_ambiguous' if len(tcands) > 1
+                   else 'tcr_seq_match' if tcands else '')
       for c in PDB_CHAINS:
+        pool = cands if c in PMHC_CHAINS else tcands
         ids = []
-        if c in allowed:
-          for cand in cands:
-            seg = cand.get(c + '_segid') or ''
-            if cand['pdb'] and seg:
-              ids.append(f"{cand['pdb']}_{seg}")
+        for cand in pool:
+          seg = cand.get(c + '_segid') or ''
+          if cand['pdb'] and seg:
+            ids.append(f"{cand['pdb']}_{seg}")
         row[c + '_pdb_id'] = ';'.join(ids)
       row['pdb_id_source'] = origin
+      row['tcr_pdb'] = ';'.join(c['pdb'] for c in tcands)
+      row['tcr_pdb_id_source'] = torigin
     rows.append(row)
   return rows, skipped
 
@@ -270,12 +289,17 @@ def main():
         w.writerows(rows)
       wrote += 1
       if name == 'pdb_validation':
-        kinds = collections.Counter(r['pdb_id_source'] for r in rows)
-        print(f'  per-chain PDB ids by provenance: {dict(kinds)}')
-        print('    triad = from the source row; antigen_join = p:MHC chains only,')
-        print('    inherited from the cognate rows of the same antigen;')
-        print('    _ambiguous = that antigen has >1 entry, all kept ";"-joined.')
-        print('    TCR chains stay empty on joined rows (permuted receptor).')
+        print('  p:MHC provenance:',
+              dict(collections.Counter(r['pdb_id_source'] for r in rows)))
+        print('  TCR provenance:  ',
+              dict(collections.Counter(r['tcr_pdb_id_source'] for r in rows)))
+        print('    triad = source row; antigen_join = p:MHC via (peptide, mhc);')
+        print('    tcr_seq_match = TCR via exact (alpha, beta) match to a cognate row.')
+        print('    *_ambiguous = >1 entry, every candidate kept ";"-joined.')
+        diff = sum(1 for r in rows if r['pdb'] != r['tcr_pdb'])
+        filled = sum(1 for r in rows if all(r[c + '_pdb_id'] for c in PDB_CHAINS))
+        print(f'    all five chains identified: {filled}/{len(rows)}; '
+              f'p:MHC and TCR from different entries on {diff} rows (permuted negatives).')
     report(f'triads_{name}.csv', rows, skipped, args.mhc2)
 
   print(f'\nwrote {wrote} table(s) to {args.out}')
