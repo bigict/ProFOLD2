@@ -291,25 +291,6 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
   writer = SummaryWriter(os.path.join(args.prefix, 'runs', 'eval')
                         ) if wm.is_master() else None
 
-  def writer_add_embeddings(writer, model, it):
-    def add_embeddings(embedds, prefix=''):
-      for k, v in embedds.items():
-        if isinstance(v, dict):
-          add_embeddings(v, prefix=f'{prefix}{k}_')
-        elif exists(writer):
-          writer.add_embedding(
-              v,
-              metadata=embedding_get_labels(k, v),
-              global_step=it,
-              tag=f'{prefix}{k}'
-          )
-
-    if isinstance(model, nn.parallel.DistributedDataParallel):
-      embeddings = model.module.embeddings()
-    else:
-      embeddings = model.embeddings()
-    add_embeddings(embeddings)
-
   def writer_add_scalars(writer, loss, it, prefix=''):
     if isinstance(loss, MetricDict):
       if prefix:
@@ -372,10 +353,6 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
   ):
     optimizer.zero_grad(set_to_none=True)
 
-    writer_add_scalars(
-        writer, scheduler.get_last_lr(), it, prefix=f'Loss/{stage}@learning_rate'
-    )
-
     running_loss = MetricDict()
     for jt in range(args.gradient_accumulate_every):
       batch = next(data_loader)
@@ -414,6 +391,10 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
       for h, v in r.headers.items():
         if 'loss' in v:
           running_loss += MetricDict({h: v['loss']})
+
+    writer_add_scalars(
+        writer, scheduler.get_last_lr(), it, prefix=f'Loss/{stage}@learning_rate'
+    )
 
     for k, v in running_loss.items():
       v /= args.gradient_accumulate_every
@@ -472,9 +453,6 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         # Save a checkpoint every N iters.
         checkpoint_manager.save(it)
 
-        # Add embeddings
-        writer_add_embeddings(writer, model, it)
-
       if (
           args.eval_data and wm.is_master() and args.eval_every > 0 and
           (it + 1) % args.eval_every == 0
@@ -525,9 +503,6 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         (it + 1) % args.checkpoint_every != 0 and wm.is_master()
     ):
       checkpoint_manager.save(it)
-
-      # Add embeddings
-      writer_add_embeddings(writer, model, it)
 
     # save model
     if wm.is_master():

@@ -223,12 +223,6 @@ class AlphaFold2(nn.Module):
 
     self.headers = HeaderBuilder.build((dim_single, dim_pairwise), headers, parent=self)
 
-  def embeddings(self):
-    return dict(
-        token=self.embedder.to_single_emb.weight,
-        pairwise=self.embedder.to_pairwise_emb.embeddings()
-    )
-
   def forward(self, batch, *, return_recyclables=False, shard_size=None):
     seq, mask, seq_embed, seq_index, seq_color, seq_sym, seq_entity = map(
         batch.get,
@@ -421,9 +415,6 @@ class AlphaFold2WithRecycling(nn.Module):
 
   def to_config(self):
     return self.config
-
-  def embeddings(self):
-    return self.impl.embeddings()
 
   def forward(self, batch, *, num_recycle=0, **kwargs):
     assert num_recycle >= 0

@@ -1348,9 +1348,6 @@ class PairwiseEmbedding(nn.Module):
         dim_pairwise, r_max, s_max=s_max
     ) if r_max > 0 else None
 
-  def embeddings(self):
-    return {'position': self.relative_pos_emb.embedding.weight}
-
   def forward(
       self,
       x,

@@ -946,6 +946,7 @@ def fape(
     points_mask,
     clamp_distance=None,
     clamp_ratio=None,
+    clamp_deadzone=None,
     dij_weight=None,
     use_weighted_mask=True,
     epsilon=1e-4
@@ -982,13 +983,18 @@ def fape(
 
   # Shape (b, l, l, n)
   dij = torch.sqrt(torch.sum((pred_xij - true_xij)**2, dim=-1) + epsilon)
+
+  dij_mask = frames_mask[..., :, None] * points_mask[..., None, :]
+  if exists(clamp_deadzone):
+    dij = dij - clamp_deadzone
+    dij_mask = dij_mask * (dij > 0)
+    dij = torch.clamp(dij, 0)
+
   if exists(clamp_distance):
     if isinstance(clamp_ratio, torch.Tensor) or (0 <= clamp_ratio < 1):
       dij = (1 - clamp_ratio) * dij + clamp_ratio * torch.clamp(dij, 0, clamp_distance)
     else:
       dij = torch.clamp(dij, 0, clamp_distance)
-  dij_mask = rearrange(frames_mask, '... i -> ... i ()'
-                      ) * rearrange(points_mask, '... j -> ... () j')
 
   dij_weight = default(dij_weight, 1.0)
   if use_weighted_mask:
