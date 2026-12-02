@@ -355,13 +355,13 @@ class FeedForward(nn.Module):
 
 class GatedFusion(nn.Module):
   """Gated Feature Fusion"""
-  def __init__(self, dim1, dim2=None, init_gate_value=-4.):
+  def __init__(self, dim, dim_cond=None, init_gate_value=-4.):
     super().__init__()
 
-    dim2 = default(dim2, dim1)
+    dim_cond = default(dim_cond, dim)
 
-    self.project = nn.Linear(dim1, dim2, bias=False)
-    self.gating = nn.Linear(dim1 + dim2, dim2)
+    self.project = nn.Linear(dim_cond, dim, bias=False)
+    self.gating = nn.Linear(dim + dim_cond, dim)
     init_linear_(self.gating, b=init_gate_value)
 
   def forward(self, x, g):
@@ -1255,7 +1255,7 @@ class RelativePositionEmbedding(nn.Module):
 
     if exists(self.s_max):
       self.fusion = GatedFusion(
-          self.r_max * 2 + self.s_max * 2 + 6, dim, init_gate_value=-4.
+          dim, dim_cond=self.r_max * 2 + self.s_max * 2 + 6, init_gate_value=-4.
       )
     self.embedding = nn.Embedding(self.r_max * 2 + 1, dim)
 
