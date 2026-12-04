@@ -468,14 +468,12 @@ def ptm(logits, breaks, mask=None, seq_color=None):
   if exists(mask):
     pair_mask = mask[..., :, None] * mask[..., None, :]
     if exists(seq_color):
-      pair_color = (seq_color[..., :, None] != seq_color[..., None, :])
-      if torch.any(pair_color):  # iptm
-        pair_mask *= pair_color
+      pair_mask = pair_mask * (seq_color[..., :, None] != seq_color[..., None, :])
 
   if exists(mask):
     per_alignment = masked_mean(value=predicted_tm_term, mask=pair_mask, dim=-1)
   else:
-    per_alignment = torch.mean(per_alignment, dim=-1)
+    per_alignment = torch.mean(predicted_tm_term, dim=-1)
 
   return torch.amax(per_alignment, dim=-1)
 
