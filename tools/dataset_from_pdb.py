@@ -48,7 +48,8 @@ def mmcif_parse(filename):
 
 def mmcif_yield_chain_type(mmcif_dict):
   for chain_type, chain_list in zip(
-      mmcif_dict['_entity_poly.type'], mmcif_dict['_entity_poly.pdbx_strand_id']
+      mmcif_dict.get('_entity_poly.type', []),
+      mmcif_dict.get('_entity_poly.pdbx_strand_id', []),
   ):
     # NOTE: 'polydeoxyribonucleotide/polyribonucleotide hybrid'
     if chain_type.startswith('polypeptide'):
@@ -171,7 +172,13 @@ def mmcif_yield_chain(mmcif_dict, args):  # pylint: disable=redefined-outer-name
           coord_mask_list.append(label_mask)
           bfactor_list.append(bfactors)
         npz = _make_npz(coord_list, coord_mask_list, bfactor_list)
-        yield chain_id, chain_type_dict[chain_id], seq, domains, npz
+        yield (
+            chain_id,
+            chain_type_dict.get(chain_id, args.default_chain_type),
+            seq,
+            domains,
+            npz
+        )
       chain_id, seq, domains, chain_skip = chain_id_list[i], [], [], False
       # assert chain_id in chain_type_dict
       int_resseq_start, int_resseq_end = None, None
@@ -179,7 +186,7 @@ def mmcif_yield_chain(mmcif_dict, args):  # pylint: disable=redefined-outer-name
       coord_list, coord_mask_list, bfactor_list = [], [], []
       labels, label_mask, bfactors = None, None, None
 
-    chain_type = chain_type_dict.get(chain_id)
+    chain_type = chain_type_dict.get(chain_id, args.default_chain_type)
     if not exists(chain_type):  # FIX: 146d
       continue
     if CHAIN_TYPE_DICT.get(chain_type) not in residue_constants.restype_list:
@@ -274,7 +281,13 @@ def mmcif_yield_chain(mmcif_dict, args):  # pylint: disable=redefined-outer-name
       coord_mask_list.append(label_mask)
       bfactor_list.append(bfactors)
     npz = _make_npz(coord_list, coord_mask_list, bfactor_list)
-    yield chain_id, chain_type_dict[chain_id], seq, domains, npz
+    yield (
+        chain_id,
+        chain_type_dict.get(chain_id, args.default_chain_type),
+        seq,
+        domains,
+        npz
+    )
 
 
 _exptl_method_dict = {
@@ -353,6 +366,10 @@ def main(args):  # pylint: disable=redefined-outer-name
       ):
         pid = output_get_basename(input_file)
         for chain, typ, seq, domains, npz in results:
+          if not exists(typ):
+            logger.error("%s chain: %s has no chain_type.", input_file, chain)
+            continue
+
           seq = ''.join(seq)
           if chain and chain != '.' and not args.ignore_chain:
             fid = f'{pid}_{chain}'
@@ -414,6 +431,13 @@ if __name__ == '__main__':
       nargs='*',
       choices=['NMR', 'EM', 'diffraction'],
       help='exptl method filter'
+  )
+  parser.add_argument(
+      '--default_chain_type',
+      type=str,
+      default=None,
+      choices=['mol:protein', 'mol:dna', 'mol:rna'],
+      help='default chain type.'
   )
   parser.add_argument('-v', '--verbose', action='store_true', help='verbose')
   parser.add_argument(
