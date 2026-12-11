@@ -670,8 +670,63 @@ class TriangleMultiplicativeModule(nn.Module):
     self.to_out = nn.Linear(hidden_dim, dim, bias=o_use_bias)
     init_linear_(self.to_out)
 
+    # opt-in fused cuequivariance kernel (see _cue_forward)
+    self.accept_kernel_fn = env(
+        'TriangleMultiplicativeModule_accept_kernel_fn', defval=0, dtype=int
+    )
+    if self.accept_kernel_fn:
+      try:
+        import cuequivariance_torch  # pylint: disable=import-outside-toplevel
+        import cuequivariance_ops_torch  # pylint: disable=import-outside-toplevel
+      except ImportError:
+        logger.warning('cuequivariance is not available! disabled it.')
+        self.accept_kernel_fn = 0
+
+  def _cue_forward(self, x, mask=None):
+    import cuequivariance_torch as cuet  # pylint: disable=import-outside-toplevel
+
+    # cue computes the AF2 formula g*Linear(LN(z)); the eager path is
+    # Linear(g*LN(z)) (see FIXME above) — difference validated negligible
+    # on approximately symmetric z_ij (user, 2026-12-11).
+    left, right = self.left_proj, self.right_proj
+    left_gate, right_gate = self.left_gate, self.right_gate
+    if self.shard_dim == -3:
+      direction = 'outgoing'
+    else:
+      # cue 'incoming' contracts sum_k a_ki b_kj (AF3 order); repo ingoing
+      # is sum_k a_kj b_ki — swap operands to keep the repo contraction.
+      direction = 'incoming'
+      left, right = right, left
+      left_gate, right_gate = right_gate, left_gate
+
+    # cue backward requires weights to match the input dtype (autocast)
+    to = lambda t: t.to(x.dtype)
+    if exists(mask) and mask.dim() == x.dim():
+      mask = mask.squeeze(-1)
+    return cuet.triangle_multiplicative_update(
+        x,
+        direction,
+        mask=mask,
+        norm_in_weight=to(self.norm.weight),
+        norm_in_bias=to(self.norm.bias),
+        p_in_weight=to(torch.cat([left.weight, right.weight])),
+        p_in_bias=to(torch.cat([left.bias, right.bias])) if exists(left.bias) else None,
+        g_in_weight=to(torch.cat([left_gate.weight, right_gate.weight])),
+        g_in_bias=to(torch.cat([left_gate.bias, right_gate.bias]))
+        if exists(left_gate.bias) else None,
+        norm_out_weight=to(self.to_out_norm.weight),
+        norm_out_bias=to(self.to_out_norm.bias),
+        p_out_weight=to(self.to_out.weight),
+        p_out_bias=to(self.to_out.bias) if exists(self.to_out.bias) else None,
+        g_out_weight=to(self.out_gate.weight),
+        g_out_bias=to(self.out_gate.bias) if exists(self.out_gate.bias) else None,
+        eps=self.norm.eps
+    )
+
   def forward(self, x, mask=None, shard_size=None):
     assert x.shape[-2] == x.shape[-3], 'feature map must be symmetrical'
+    if self.accept_kernel_fn:
+      return self._cue_forward(x, mask)
     if exists(mask):
       mask = rearrange(mask, '... i j -> ... i j ()')
 
