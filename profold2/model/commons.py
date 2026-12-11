@@ -745,8 +745,14 @@ class OuterProductMean(nn.Module):
       return x
 
     def run_outer_sum(left, right):
-      outer = torch.einsum('... m i c,... m j d -> ... i j c d', left, right)
-      outer = self.proj_out(rearrange(outer, '... c d -> ... (c d)'))
+      # fused contraction (w first -> einsum picks the cheap path): same
+      # math as outer-then-project, without the (..., i, j, c, d) intermediate
+      w = self.proj_out.weight.view(
+          self.proj_out.out_features, left.shape[-1], right.shape[-1]
+      )
+      outer = torch.einsum('h c d,... m i c,... m j d -> ... i j h', w, left, right)
+      if exists(self.proj_out.bias):
+        outer = tensor_add(outer, self.proj_out.bias)
       return outer
 
     def run_mask_sum(left, right):
