@@ -342,15 +342,21 @@ class FeedForward(nn.Module):
     )
     init_linear_(self.net[-1])
 
-  def forward(self, x, shard_dim=-2, shard_size=None):
+  def forward(self, x, shard_dim=-2, shard_size=None, mask=None):
     x = self.norm(x)
     # return self.net(x)
-    return functional.sharded_apply(
+    out = functional.sharded_apply(
         self.net, [x],
         shard_size=None if self.training else shard_size,
         shard_dim=shard_dim,
         cat_dim=shard_dim
     )
+    # Zero padded positions so their gradient is zeroed via the mul backward:
+    # the FeedForward backward otherwise bf16-overflows on padded (mask=0)
+    # positions (NaN grad). Real positions (mask=1) are unchanged.
+    if exists(mask):
+      out = out * mask[..., None]
+    return out
 
 
 class GatedFusion(nn.Module):
@@ -521,6 +527,12 @@ class Attention(nn.Module):
 
     # combine to out
     out = self.to_out(out)
+    # Zero masked (padded) query positions: a fully-masked query row has uniform
+    # softmax whose backward leaks bf16 rounding noise (~1e-12) via normalization
+    # coupling even when grad_out=0; accumulated over depth it overflows to NaN.
+    # Zeroing the output zeroes those grads exactly (real queries mask=1 unchanged).
+    if exists(mask):
+      out = out * mask[..., None]
     return out
 
 
@@ -1643,7 +1655,12 @@ def layer_stack(moduleclass, depth, *args, **kwargs):
           # ONE graph is reused across all chunks. A per-chunk closure capturing
           # the bound method guards on object id -> recompiles per chunk, hits
           # recompile_limit and silently falls back to eager for the rest.
-          chunk.forward = torch.compile(chunk.forward, dynamic=True)
+          # Leave dynamic at its default (None/auto): under length bucketing every
+          # training shape is a warmed bucket, so auto stays static per bucket (no
+          # recompile) and keeps the static kernels' memory savings. Forcing
+          # dynamic=True builds symbolic kernels that OOM at max_crop_len=640 with
+          # full MSA.
+          chunk.forward = torch.compile(chunk.forward)
           self.chunks.append(chunk)
 
     def forward(self, *args, **kwargs):

@@ -1822,7 +1822,7 @@ class HeaderBuilder:
           # 2.9). Heads are submodule compiles, not whole-DDP compiles.
           from torch import _dynamo  # pylint: disable=import-outside-toplevel
           _dynamo.config.optimize_ddp = False
-          h.forward = torch.compile(h.forward, dynamic=True)
+          h.forward = torch.compile(h.forward)
         if exists(parent) and isinstance(parent, nn.Module):
           parent.add_module(f'head_{name}', h)
         yield name, h, options

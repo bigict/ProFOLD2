@@ -183,6 +183,37 @@ class WorkerModel(object):
     torch.save(dict(feats=feats, model=model.state_dict(), **model.to_config()), f)  # pylint: disable=use-dict-literal)
 
 
+def compile_setup(args):  # pylint: disable=redefined-outer-name
+  """Budget the dynamo cache so every length bucket stays compiled.
+
+  Shared by train/predict/eval (called per-rank from WorkerFunction, so spawn
+  children get it too). The compile calls live in the model and length
+  bucketing in dataset._collate_fn; this only sizes the cache. Without it the
+  default recompile_limit (8) silently falls back to eager once #buckets
+  exceeds it, negating the compile speedup. Each bucket is compiled several
+  times (recycling runs the trunk under no_grad for intermediate recycles and
+  grad-enabled for the final one, plus the random recycle count), so budget
+  #buckets x 4 (the +8 leaves headroom).
+  """
+  bucket_step = env('profold2_compile_bucket_step', defval=0, dtype=int)
+  if bucket_step > 0:
+    # train/eval cap lengths at max_crop_len; predict has neither crop arg, so
+    # fall back to the dataset length filter (max_protein_len), then a default.
+    max_len = (
+        getattr(args, 'max_crop_len', None) or
+        getattr(args, 'max_protein_len', None) or 1024
+    )
+    buckets = (max_len + bucket_step - 1) // bucket_step
+    logging.info(
+        'compile length buckets: %s',
+        list(range(bucket_step, buckets * bucket_step + 1, bucket_step))
+    )
+    from torch import _dynamo  # pylint: disable=import-outside-toplevel
+    _dynamo.config.recompile_limit = max(
+        _dynamo.config.recompile_limit, buckets * 4 + 8
+    )
+
+
 class WorkerFunction(object):
   """Wrap the distibuted function
   """
@@ -213,6 +244,10 @@ class WorkerFunction(object):
     # setup distributed env if needed
     #--------------
     xpu.init_process_group(args.init_method)
+
+    # Size the dynamo cache for length-bucketed compile (train/predict/eval).
+    # Per-rank: spawn children re-run this, not main(), so it must live here.
+    compile_setup(args)
 
     # Starting in PyTorch 1.7, there is a new flag called allow_tf32.
     # This flag defaults to True in PyTorch 1.7 to PyTorch 1.11, and

@@ -29,7 +29,7 @@ class TemplatePairBlock(nn.Module):
 
   def forward(self, x, mask, shard_size=None):
     x = self.attn(x, mask=mask, shard_size=shard_size)
-    x = commons.tensor_add(x, self.ff(x, shard_size=shard_size))
+    x = commons.tensor_add(x, self.ff(x, shard_size=shard_size, mask=mask))
     return x, mask
 
 
@@ -267,7 +267,7 @@ class EvoformerBlock(nn.Module):
             pairwise_mask=mask,
             shard_size=shard_size
         )
-        m = commons.tensor_add(m, self.msa_ff(m, shard_size=shard_size))
+        m = commons.tensor_add(m, self.msa_ff(m, shard_size=shard_size, mask=msa_mask))
 
     # frame attention and transition
     if hasattr(self, 'frame_attn'):
@@ -278,7 +278,9 @@ class EvoformerBlock(nn.Module):
           s = self.frame_attn(
               m[..., 0, :, :], mask=msa_mask[..., 0, :, :], pairwise_repr=x, frames=t
           )
-          s = commons.tensor_add(s, self.frame_ff(s, shard_size=shard_size))
+          s = commons.tensor_add(
+              s, self.frame_ff(s, shard_size=shard_size, mask=msa_mask[..., 0, :, :])
+          )
 
         m = torch.cat((s[..., None, :, :], m[..., 1:, :, :]), dim=-3)
 
@@ -296,7 +298,7 @@ class EvoformerBlock(nn.Module):
       x = self.pair_attn(
           x, mask=mask, msa_repr=m, msa_mask=msa_mask, shard_size=shard_size
       )
-      x = commons.tensor_add(x, self.pair_ff(x, shard_size=shard_size))
+      x = commons.tensor_add(x, self.pair_ff(x, shard_size=shard_size, mask=mask))
 
     return x, m, t
 
@@ -359,14 +361,14 @@ class PairformerBlock(nn.Module):
     # pairwise attention and transition
     with profiler.record_function('pair_attn'):
       x = self.pair_attn(x, mask=mask, shard_size=shard_size)
-      x = commons.tensor_add(x, self.pair_ff(x, shard_size=shard_size))
+      x = commons.tensor_add(x, self.pair_ff(x, shard_size=shard_size, mask=mask))
 
     # seq attention and transition
     with profiler.record_function('seq_attn'):
       s = commons.tensor_add(
           s, self.seq_attn(s, x, cond=cond, mask=seq_mask, edge_mask=mask)
       )
-      s = commons.tensor_add(s, self.seq_ff(s, shard_size=shard_size))
+      s = commons.tensor_add(s, self.seq_ff(s, shard_size=shard_size, mask=seq_mask))
 
     return x, s
 
@@ -406,7 +408,7 @@ class MSAPairWeightedAveragingBlock(nn.Module):
   def forward(self, m, *, z, mask=None, z_mask=None, shard_size=None):
     with profiler.record_function('weighted_avg'):
       m = commons.tensor_add(m, self.attn(m, z, mask=mask, edge_mask=z_mask))
-    m = commons.tensor_add(m, self.ff(m, shard_size=shard_size))
+    m = commons.tensor_add(m, self.ff(m, shard_size=shard_size, mask=mask))
     return m
 
 
