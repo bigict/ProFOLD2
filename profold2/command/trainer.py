@@ -26,7 +26,7 @@ from profold2.data.utils import (
 )
 from profold2.model import accelerator, optim, FeatureBuilder, MetricDict, ReturnValues
 from profold2.model.utils import CheckpointManager
-from profold2.utils import default, exists, status
+from profold2.utils import default, env, exists, status
 
 from profold2.command import worker
 
@@ -228,7 +228,66 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
   logging.info('AlphaFold2.headers: %s', headers)
 
   features = FeatureBuilder(feats).to(device)
+
+  # Opt-in compile warmup (profold2_compile_warmup=N steps, default off): run N
+  # forward+backward passes on the RAW model before DDP wrapping so inductor
+  # precompiles its graphs ahead of any NCCL collective (avoids the lazy
+  # backward-compile triton-autotuner cuda.synchronize x NCCL deadlock). Pure
+  # precompile: synthetic batches (no training data consumed), gradients
+  # zeroed (no optimizer step), and RNG state restored so training curves are
+  # unaffected. Varying the length marks the sequence dim dynamic.
+  warmup_steps = env('profold2_compile_warmup', defval=0, dtype=int)
+  warmup_fn = None
+  if warmup_steps > 0:
+    def warmup_fn(raw_model):  # pylint: disable=function-redefined
+      logging.info('compile warmup: %d pre-DDP steps', warmup_steps)
+      cpu_rng = torch.get_rng_state()
+      cuda_rng = torch.cuda.get_rng_state()
+      raw_model.train()
+      # Match the training batch size so the compiled graph is the one training
+      # uses, and precompile both crop extremes (min and max) before DDP wrap.
+      # The trunk specializes the seq dim static and recompiles per length; a
+      # cold recompile of the longest crop during the first training iteration
+      # (which allreduces every microbatch) deadlocks the triton autotuner's
+      # cuda.synchronize against in-flight NCCL. Warming both extremes here lets
+      # training reuse those graphs instead of recompiling under DDP. The
+      # max-crop warmup needs expandable_segments (set in worker.main before
+      # CUDA init) to fit the depth-64 compile+autotune working memory.
+      b = args.batch_size
+      for k in range(warmup_steps):
+        n = args.min_crop_len if k % 2 else args.max_crop_len
+        raw = dict(
+            seq=torch.randint(0, 20, (b, n), device=device),
+            mask=torch.ones(b, n, device=device),
+            seq_index=torch.arange(n, device=device).expand(b, n).contiguous(),
+            seq_color=torch.ones(b, n, dtype=torch.int, device=device),
+            seq_entity=torch.ones(b, n, dtype=torch.int, device=device),
+            seq_sym=torch.zeros(b, n, dtype=torch.int, device=device),
+            pid=['warmup'] * b,
+            msa=torch.randint(0, 21, (b, 8, n), device=device),
+            msa_mask=torch.ones(b, 8, n, device=device),
+            coord=torch.randn(b, n, 14, 3, device=device) * 10,
+            coord_mask=torch.ones(b, n, 14, device=device),
+            resolution=torch.full((b,), 2.0, device=device),
+        )
+        batch = features(raw, is_training=True)
+        with accelerator.amp(args.amp_enabled):
+          r = ReturnValues(
+              **raw_model(
+                  batch=batch,
+                  num_recycle=args.model_recycles,
+                  shard_size=args.model_shard_size
+              )
+          )
+        r.loss.backward()
+        raw_model.zero_grad(set_to_none=True)
+        torch.cuda.empty_cache()
+      torch.set_rng_state(cpu_rng)
+      torch.cuda.set_rng_state(cuda_rng)
+      logging.info('compile warmup: done')
+
   model = wm.wrap(
+      warmup_fn=warmup_fn,
       dim=args.model_dim,
       evoformer_depth=args.model_evoformer_depth,
       evoformer_head_num=args.model_evoformer_head_num,
