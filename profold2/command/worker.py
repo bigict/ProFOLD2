@@ -132,7 +132,7 @@ class WorkerModel(object):
       _load_state_dict_pre_hook = functools.partial(_load_state_dict_pre_hook, model)
     return register_hook(_load_state_dict_pre_hook)
 
-  def wrap(self, params_requires_grad=None, **kwargs):
+  def wrap(self, params_requires_grad=None, warmup_fn=None, **kwargs):
     model = AlphaFold2(**kwargs)
 
     # NOTE: must freeze before DistributedDataParallel. The Reducer captures
@@ -147,6 +147,15 @@ class WorkerModel(object):
 
     if self.xpu.is_available():
       model.to(self.xpu.device)
+
+      # Precompile inductor graphs on the raw (pre-DDP) model BEFORE wrapping:
+      # the first real backward would otherwise lazily compile the backward
+      # graph inside a NCCL collective, and triton CachingAutotuner's
+      # unconditional cuda.synchronize deadlocks with the in-flight allreduce.
+      # Running here (no DDP hooks / no NCCL) lets compile finish safely; also
+      # avoids the static_graph first-backward-must-sync constraint.
+      if exists(warmup_fn):
+        warmup_fn(model)
 
       logging.info('wrap model with nn.parallel.DistributedDataParallel class')
       model = nn.parallel.DistributedDataParallel(
@@ -253,6 +262,20 @@ class WorkerFunction(object):
 def main(args, fn):  # pylint: disable=redefined-outer-name
   if exists(args.nnodes):
     mp.set_start_method('spawn', force=True)
+
+  # The compile warmup precompiles the max-crop graph pre-DDP; its depth-64
+  # compile+autotune working memory OOMs the native caching allocator at the
+  # longest crop. expandable_segments bounds that fragmentation so the warmup
+  # fits. Set it here before CUDA init (spawned ranks inherit the env) so ALL
+  # segments are expandable — a runtime _set_allocator_settings after the model
+  # is on-device leaves earlier native segments fragmented and still OOMs.
+  # Curve-preserving: allocator layout only, no numerics change.
+  if env('profold2_compile_warmup', defval=0, dtype=int) > 0:
+    alloc = os.environ.get('PYTORCH_CUDA_ALLOC_CONF', '')
+    if 'expandable_segments' not in alloc:
+      os.environ['PYTORCH_CUDA_ALLOC_CONF'] = (
+          alloc + ',expandable_segments:True' if alloc else 'expandable_segments:True'
+      )
 
   #--------------
   # setup logging
