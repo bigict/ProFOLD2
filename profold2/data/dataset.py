@@ -1915,6 +1915,15 @@ def _collate_fn(batch, feat_flags=None):
     ret[field] = _to_list(field)
 
   max_batch_len = max(len(s) for s in ret['str_seq'])
+  # Opt-in length bucketing (profold2_compile_bucket_step=L, default 0=off):
+  # round the batch length up to a multiple of L so the compiled trunk sees only
+  # a few fixed lengths. With every bucket warmed pre-DDP, training never
+  # recompiles (a cold recompile on an allreduce-sync step deadlocks synchronize
+  # x NCCL) and the compile speedup is kept. Padded positions are masked; the
+  # mask-aware ops ignore them so real-residue outputs are preserved.
+  bucket_step = env('profold2_compile_bucket_step', defval=0, dtype=int)
+  if bucket_step > 0:
+    max_batch_len = ((max_batch_len + bucket_step - 1) // bucket_step) * bucket_step
 
   ret['seq'] = padding.pad_sequential(
       _to_list('seq'), max_batch_len, padval=residue_constants.unk_restype_index
