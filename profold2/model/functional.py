@@ -1453,6 +1453,9 @@ def contact_precision(
   assert pred.shape == truth.shape
 
   seq_len = truth.shape[-1]
+  # P@L/k normalizes by the real sequence length. Under length bucketing the
+  # tensor is padded to a bucket boundary, so use the mask sum, not seq_len.
+  real_len = int(mask.sum()) if exists(mask) else seq_len
   mask1s = torch.ones_like(truth, dtype=torch.int8)
   if exists(mask):
     mask1s = mask1s * (mask[..., :, None] * mask[..., None, :])
@@ -1471,8 +1474,8 @@ def contact_precision(
         (0 < sorted_pred_truth[:, 1]) & (sorted_pred_truth[:, 1] <= cutoff)
     ).sum()
     for ratio in ratios:
-      num_tops = max(1, min(num_corrects, int(seq_len * ratio)))
-      assert 0 < num_tops <= seq_len
+      num_tops = max(1, min(num_corrects, int(real_len * ratio)))
+      assert 0 < num_tops <= real_len
       top_labels = sorted_pred_truth[:num_tops, 1]
       pred_corrects = ((0 < top_labels) & (top_labels <= cutoff))
       pred_corrects = torch.sum(pred_corrects, dim=-1, keepdim=True)
