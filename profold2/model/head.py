@@ -1723,7 +1723,7 @@ class TMscoreHead(nn.Module):
               pred_points.float(), true_points.float(), mask=coord_mask
           )
         n = torch.sum(batch['mask'], dim=-1, keepdim=True)
-        tms = functional.tmscore(pred_points, true_points, n=n)
+        tms = functional.tmscore(pred_points, true_points, n=n, mask=coord_mask)
       tms = torch.where(torch.any(coord_mask, dim=-1), tms, 0)
       logger.debug('TMscoreHead.loss: %s', tms)
       return dict(loss=tms)

@@ -1574,7 +1574,10 @@ def kabsch_align(x: torch.Tensor, y: torch.Tensor, mask: Optional[torch.Tensor] 
 
 
 def tmscore(
-    x: torch.Tensor, y: torch.Tensor, n: Optional[Union[int, torch.Tensor]] = None
+    x: torch.Tensor,
+    y: torch.Tensor,
+    n: Optional[Union[int, torch.Tensor]] = None,
+    mask: Optional[torch.Tensor] = None
 ):
   """ Assumes x, y are both (..., num_res, 3). """
   n = default(n, x.shape[-2])
@@ -1587,7 +1590,13 @@ def tmscore(
   # get distance
   dist = torch.sqrt(torch.sum((x - y)**2, dim=-1))
   # formula (see wrapper for source):
-  return torch.nanmean(1.0 / (1.0 + (dist / d0)**2), dim=-1)
+  score = 1.0 / (1.0 + (dist / d0)**2)
+  # Average over real residues only. With length bucketing the batch is padded
+  # to a bucket boundary and the structure module emits nonzero coords at pads
+  # (true coords are 0 there), so an unmasked mean dilutes the score.
+  if exists(mask):
+    return masked_mean(mask=mask, value=score, dim=-1)
+  return torch.nanmean(score, dim=-1)
 
 
 def optimal_transform_create(pred_points, true_points, points_mask):
