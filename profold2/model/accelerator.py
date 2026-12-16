@@ -25,6 +25,24 @@ def world_size(nnodes: Optional[int] = None) -> int:
   return env('WORLD_SIZE', defval=device_count() * default(nnodes, 1), dtype=int)
 
 
+def all_reduce_sum(value, device=None):
+  """Sum a tensor/scalar across distributed ranks; no-op single-process.
+
+  Tensors are reduced in-place and returned; scalars are returned as the reduced
+  python value. NCCL requires CUDA tensors, so pass the rank device for scalars.
+  """
+  if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
+    return value
+  if isinstance(value, torch.Tensor):
+    torch.distributed.all_reduce(value, op=torch.distributed.ReduceOp.SUM)
+    return value
+  if device is None:
+    device = torch.cuda.current_device() if torch.cuda.is_available() else 'cpu'
+  t = torch.tensor(value, device=device, dtype=torch.float64)
+  torch.distributed.all_reduce(t, op=torch.distributed.ReduceOp.SUM)
+  return t.item()
+
+
 def dtype_from_string(
     dtype: Literal['float16', 'fp16', 'bfloat16', 'bf16', 'float32', 'fp32']
 ) -> torch.dtype:

@@ -197,6 +197,12 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
     )
 
   if args.eval_data:
+    # Shard eval across ranks (each evaluates 1/world); metrics are summed
+    # across ranks below. shuffle=False keeps eval deterministic.
+    eval_kwargs = {'shuffle': False}
+    if xpu.is_available() and accelerator.world_size(args.nnodes) > 1:
+      eval_kwargs['num_replicas'] = accelerator.world_size(args.nnodes)
+      eval_kwargs['rank'] = xpu.rank
     eval_loader = dataset.load(
         data_dir=args.eval_data,
         data_idx=args.eval_idx,
@@ -212,7 +218,8 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         batch_size=args.batch_size,
         drop_last=True,
         pin_memory=True,
-        num_workers=args.num_workers
+        num_workers=args.num_workers,
+        **eval_kwargs
     )
 
   # model
@@ -454,7 +461,7 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         checkpoint_manager.save(it)
 
       if (
-          args.eval_data and wm.is_master() and args.eval_every > 0 and
+          args.eval_data and args.eval_every > 0 and
           (it + 1) % args.eval_every == 0
       ):
 
@@ -462,6 +469,12 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         with torch.no_grad():
           # eval loss
           n, eval_loss = 0, MetricDict()
+          world = accelerator.world_size(args.nnodes) or 1
+          num_eval = len(eval_loader.dataset)
+          # Real samples on this rank's stride shard. The sampler pads the tail
+          # with repeats to equalize per-rank batch counts; assumes batch_size=1
+          # and an eval set at least as large as world_size.
+          real_n = len(range(xpu.rank, num_eval, world)) if world > 1 else num_eval
           for jt, batch in enumerate(
               tqdm(
                   iter(eval_loader),
@@ -486,14 +499,21 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
                       shard_size=args.model_shard_size
                   )
               )
+            # Forward padding repeats too (keeps DDP forward collectives in
+            # lockstep) but exclude them from the metric, so every real sample
+            # is counted exactly once across ranks.
+            if world > 1 and jt >= real_n:
+              continue
             for h, v in r.headers.items():
               if 'loss' in v:
                 eval_loss += MetricDict({h: v['loss']})
             n += 1
-          for k, v in eval_loss.items():
-            v /= n
-            writer_add_scalars(writer, v, it, prefix=f'Loss/eval@{k}')
-            #writer.add_scalar(f'Loss/eval@{k}', v, it)
+          eval_loss.all_reduce_sum()
+          n = int(accelerator.all_reduce_sum(n, device=xpu.device))
+          if wm.is_master():
+            for k, v in eval_loss.items():
+              v /= n
+              writer_add_scalars(writer, v, it, prefix=f'Loss/eval@{k}')
 
         model.train()
 
