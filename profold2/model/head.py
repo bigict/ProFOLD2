@@ -1119,6 +1119,19 @@ class MetricDict(dict):
       n[k] = n[k] / o
     return n
 
+  def all_reduce_sum(self):
+    """Sum tensor values across distributed ranks in-place (no-op single-process).
+
+    Used to aggregate sharded eval metrics: each rank sums its shard, then the
+    sums are added across ranks before dividing by the global sample count.
+    """
+    for k, v in self.items():
+      if isinstance(v, MetricDict):
+        v.all_reduce_sum()
+      elif isinstance(v, torch.Tensor):
+        accelerator.all_reduce_sum(v)
+    return self
+
 
 class MetricDictHead(nn.Module):
   """Head to calculate metrics

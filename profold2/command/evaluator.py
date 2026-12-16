@@ -183,6 +183,11 @@ def evaluate(rank, args):  # pylint: disable=redefined-outer-name
       raise ValueError('folding are not implemented yet!')
 
   tmscore, n = 0, 0
+  world = accelerator.world_size(args.nnodes) or 1
+  num_eval = len(test_loader.dataset)
+  # Real samples on this rank's stride shard; the sampler pads the tail with
+  # repeats to equalize per-rank counts. Assumes batch_size=1.
+  real_n = len(range(rank.rank, num_eval, world)) if world > 1 else num_eval
 
   with profiler.profile(
       enabled=args.enable_profiler,
@@ -193,17 +198,23 @@ def evaluate(rank, args):  # pylint: disable=redefined-outer-name
     with snapshot.memory_snapshot(
         enabled=args.enable_memory_snapshot, device=rank.device
     ):
-      # eval loop
-      # NOTE: no total — data_cond filters batches, so the count is unknown.
+      # eval loop — enumerate the raw loader so idx is the sampler position
+      # (data_cond filtering must not shift the padding-skip mapping).
       for idx, batch in enumerate(
           tqdm(
-              filter(data_cond, iter(test_loader)),
+              iter(test_loader),
+              total=len(test_loader),
               desc='Evaluating',
               unit='seq',
               dynamic_ncols=True,
               disable=None if rank.is_master() else True
           )
       ):
+        # Skip sampler padding repeats so each real sample is counted once.
+        if world > 1 and idx >= real_n:
+          continue
+        if not data_cond(batch):
+          continue
         try:
           with status(
               batch, compute_loss=env('profold2_compute_loss', defval=True, dtype=bool)
@@ -218,7 +229,10 @@ def evaluate(rank, args):  # pylint: disable=redefined-outer-name
   if hasattr(prof, 'key_averages'):
     logging.debug('%s', prof.key_averages().table(sort_by='cuda_time_total'))
 
-  if n > 0:
+  # Aggregate the sharded sums into a global, sample-count-weighted average.
+  tmscore = accelerator.all_reduce_sum(tmscore, device=rank.device)
+  n = int(accelerator.all_reduce_sum(n, device=rank.device))
+  if n > 0 and rank.is_master():
     logging.info('%d TM-score: %f (average)', n, tmscore / n)
 
 
