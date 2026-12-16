@@ -199,10 +199,6 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
   if args.eval_data:
     # Shard eval across ranks (each evaluates 1/world); metrics are summed
     # across ranks below. shuffle=False keeps eval deterministic.
-    eval_kwargs = {'shuffle': False}
-    if xpu.is_available() and accelerator.world_size(args.nnodes) > 1:
-      eval_kwargs['num_replicas'] = accelerator.world_size(args.nnodes)
-      eval_kwargs['rank'] = xpu.rank
     eval_loader = dataset.load(
         data_dir=args.eval_data,
         data_idx=args.eval_idx,
@@ -216,10 +212,12 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         max_crop_len=args.max_crop_len,
         crop_algorithm=args.crop_algorithm,
         batch_size=args.batch_size,
+        num_replicas=accelerator.world_size(args.nnodes),
+        rank=rank.rank,
+        shuffle=False,
         drop_last=True,
         pin_memory=True,
-        num_workers=args.num_workers,
-        **eval_kwargs
+        num_workers=args.num_workers
     )
 
   # model
@@ -404,8 +402,9 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
     )
 
     for k, v in running_loss.items():
-      v /= args.gradient_accumulate_every
-      writer_add_scalars(writer, v, it, prefix=f'Loss/{stage}@{k}')
+      writer_add_scalars(
+          writer, v / args.gradient_accumulate_every, it, prefix=f'Loss/{stage}@{k}'
+      )
       # writer.add_scalar(f'Loss/train@{k}', v, it)
 
     # Analytical epoch from the optimizer step (continuous across checkpoint
@@ -460,11 +459,7 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
         # Save a checkpoint every N iters.
         checkpoint_manager.save(it)
 
-      if (
-          args.eval_data and args.eval_every > 0 and
-          (it + 1) % args.eval_every == 0
-      ):
-
+      if args.eval_data and args.eval_every > 0 and (it + 1) % args.eval_every == 0:
         model.eval()
         with torch.no_grad():
           # eval loss
@@ -474,7 +469,7 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
           # Real samples on this rank's stride shard. The sampler pads the tail
           # with repeats to equalize per-rank batch counts; assumes batch_size=1
           # and an eval set at least as large as world_size.
-          real_n = len(range(xpu.rank, num_eval, world)) if world > 1 else num_eval
+          real_n = len(range(rank.rank, num_eval, world)) if world > 1 else num_eval
           for jt, batch in enumerate(
               tqdm(
                   iter(eval_loader),
@@ -509,11 +504,10 @@ def train(rank, args):  # pylint: disable=redefined-outer-name
                 eval_loss += MetricDict({h: v['loss']})
             n += 1
           eval_loss.all_reduce_sum()
-          n = int(accelerator.all_reduce_sum(n, device=xpu.device))
+          n = int(accelerator.all_reduce_sum(n, device=rank.device))
           if wm.is_master():
             for k, v in eval_loss.items():
-              v /= n
-              writer_add_scalars(writer, v, it, prefix=f'Loss/eval@{k}')
+              writer_add_scalars(writer, v / n, it, prefix=f'Loss/eval@{k}')
 
         model.train()
 
