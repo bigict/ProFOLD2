@@ -153,9 +153,9 @@ class WorkerModel(object):
           model,
           device_ids=[self.xpu.device],
           output_device=self.xpu.device,
+          static_graph=True,
           find_unused_parameters=False
       )
-      model._set_static_graph()  # pylint: disable=protected-access
 
     self.hook(model)
 
