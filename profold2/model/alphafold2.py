@@ -148,7 +148,7 @@ class AlphaFold2(nn.Module):
       conditional_pos_min_bin=3.25,
       conditional_pos_max_bin=20.75,
       conditional_pos_num_bin=15,
-      recycling_single_repr=True,
+      recycling_single_repr=False,
       recycling_frames=False,
       recycling_pos=False,
       recycling_pos_min_bin=3.25,
