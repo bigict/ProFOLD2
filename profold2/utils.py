@@ -4,6 +4,7 @@ import os
 import contextlib
 import functools
 from inspect import isfunction
+import signal
 import tempfile
 import time
 import urllib
@@ -78,6 +79,27 @@ def unique_id():
   """Generate a unique ID as specified in RFC 4122."""
   # See https://docs.python.org/3/library/uuid.html
   return str(uuid.uuid4())
+
+
+@contextlib.contextmanager
+def sighandler(signalnum, handler):
+  try:
+    orig_handler = signal.getsignal(signalnum)
+    signal.signal(signalnum, handler)
+  except ValueError:
+    # Signal throws a ValueError if we're not in the main thread.
+    orig_handler = None
+  try:
+    yield
+  finally:
+    if exists(orig_handler):
+      signal.signal(signalnum, orig_handler)
+
+
+@contextlib.contextmanager
+def sigignore():
+  with sighandler(signal.SIGINT, signal.SIG_IGN):
+    yield
 
 
 @contextlib.contextmanager
