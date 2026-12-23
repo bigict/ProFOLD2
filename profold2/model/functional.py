@@ -1475,7 +1475,7 @@ def contact_precision(
     ).sum()
     for ratio in ratios:
       num_tops = max(1, min(num_corrects, int(real_len * ratio)))
-      assert 0 < num_tops <= real_len
+      assert 0 < num_tops <= max(1, real_len)
       top_labels = sorted_pred_truth[:num_tops, 1]
       pred_corrects = ((0 < top_labels) & (top_labels <= cutoff))
       pred_corrects = torch.sum(pred_corrects, dim=-1, keepdim=True)
