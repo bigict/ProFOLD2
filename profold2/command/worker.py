@@ -13,7 +13,7 @@ import torch.multiprocessing as mp
 from torch import nn
 
 from profold2.model import accelerator, commons, AlphaFold2
-from profold2.utils import env, exists, version_cmp
+from profold2.utils import env, exists, sigignore, version_cmp
 
 
 class _WorkerLogRecordFactory(object):
@@ -305,17 +305,23 @@ def main(args, fn):  # pylint: disable=redefined-outer-name
     fn.preprocess(args)
 
   def kill_children(context):
-    for p in context.processes:
-      if p.is_alive():
-        p.terminate()
-    deadline = time.monotonic() + 10
-    for p in context.processes:
-      p.join(timeout=max(0., deadline - time.monotonic()))
-    for p in context.processes:
-      if p.is_alive():
-        logging.warning('worker %s ignored SIGTERM, killing', p.pid)
-        p.kill()
-        p.join(timeout=10)
+    with sigignore():
+      for p in context.processes:
+        if p.is_alive():
+          p.terminate()
+      deadline = time.monotonic() + 10
+      for p in context.processes:
+        p.join(timeout=max(0., deadline - time.monotonic()))
+      for p in context.processes:
+        if p.is_alive():
+          logging.warning('worker %s ignored SIGTERM, killing', p.pid)
+          p.kill()
+          p.join(timeout=10)
+
+      stuck = [p.pid for p in context.processes if p.is_alive()]
+      if stuck:
+        logging.error('workers alive after SIGKILL: %s', stuck)
+      return stuck
 
   work_fn = WorkerFunction(fn, work_log.queue)
   if exists(args.nnodes):
@@ -337,10 +343,15 @@ def main(args, fn):  # pylint: disable=redefined-outer-name
           'KeyboardInterrupt: terminating %d worker process(es)',
           len(context.processes)
       )
-      kill_children(context)
+      if kill_children(context):
+        # SystemExit/raise still run atexit, which joins non-daemon children
+        os._exit(130)
       raise
     except Exception:
-      kill_children(context)
+      if kill_children(context):
+        # os._exit skips the interpreter's traceback printing, so log it first.
+        logging.exception('worker failed; children unreapable')
+        os._exit(1)
       raise
   else:
     work_fn(args.local_rank, args)
