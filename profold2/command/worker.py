@@ -256,19 +256,17 @@ class WorkerFunction(object):
     # available on new NVIDIA GPUs since Ampere, internally to compute
     # matmul (matrix multiplies and batched matrix multiplies) and
     # convolutions.
+    success = False
     try:
       with commons.torch_allow_tf32(allow=True):
         with commons.torch_allow_fp16_reduced_precision_reduction(
-            env(
-                'profold2_allow_fp16_reduced_precision_reduction',
-                dtype=bool,
-                defval=False
-            )
+            env('profold2_allow_fp16_reduced_precision_reduction', defval=False)
         ):
           with torch.autograd.set_detect_anomaly(
-            env('profold2_autograd_detect_anomaly', defval=False, dtype=bool)
+            env('profold2_autograd_detect_anomaly', defval=False)
           ):
             self.work_fn(xpu, args)
+        success = True
     finally:
       #--------------
       # cleanup
@@ -279,7 +277,8 @@ class WorkerFunction(object):
       # Generic to predict/eval/train (trainer eval is master-only, so ranks
       # finish especially unevenly). A hard-crashed peer bounds the wait by
       # NCCL_TIMEOUT, same as the collectives it would otherwise block in.
-      xpu.barrier()
+      if success:
+        xpu.barrier()
       # Also on KeyboardInterrupt: leaving the group alive keeps peer ranks
       # blocked in NCCL collectives until NCCL_TIMEOUT.
       xpu.destroy_process_group()
@@ -305,6 +304,19 @@ def main(args, fn):  # pylint: disable=redefined-outer-name
   if hasattr(fn, 'preprocess'):
     fn.preprocess(args)
 
+  def kill_children(context):
+    for p in context.processes:
+      if p.is_alive():
+        p.terminate()
+    deadline = time.monotonic() + 10
+    for p in context.processes:
+      p.join(timeout=max(0., deadline - time.monotonic()))
+    for p in context.processes:
+      if p.is_alive():
+        logging.warning('worker %s ignored SIGTERM, killing', p.pid)
+        p.kill()
+        p.join(timeout=10)
+
   work_fn = WorkerFunction(fn, work_log.queue)
   if exists(args.nnodes):
     #mp.set_start_method('spawn', force=True)
@@ -325,17 +337,10 @@ def main(args, fn):  # pylint: disable=redefined-outer-name
           'KeyboardInterrupt: terminating %d worker process(es)',
           len(context.processes)
       )
-      for p in context.processes:
-        if p.is_alive():
-          p.terminate()
-      deadline = time.monotonic() + 10
-      for p in context.processes:
-        p.join(timeout=max(0., deadline - time.monotonic()))
-      for p in context.processes:
-        if p.is_alive():
-          logging.warning('worker %s ignored SIGTERM, killing', p.pid)
-          p.kill()
-          p.join(timeout=10)
+      kill_children(context)
+      raise
+    except Exception:
+      kill_children(context)
       raise
   else:
     work_fn(args.local_rank, args)
