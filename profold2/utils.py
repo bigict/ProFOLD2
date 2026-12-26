@@ -32,6 +32,8 @@ def env(*keys, defval=None, dtype=None):
   for key in keys:
     value = os.getenv(key)
     if exists(value):
+      if value == 'null':
+        return None
       if dtype == bool:
         # json-style lower-case only.
         if value == 'true':
