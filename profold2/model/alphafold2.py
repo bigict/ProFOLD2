@@ -136,7 +136,7 @@ class AlphaFold2(nn.Module):
       evoformer_head_num=8,
       evoformer_head_dim=32,
       relative_pos_r_max=32,
-      relative_pos_s_max=env('profold2_relative_pos_s_max', defval=None, dtype=int),
+      relative_pos_s_max=2,
       num_tokens=len(residue_constants.restypes_with_x),
       num_msa_tokens=0,
       attn_dropout=0.,
@@ -167,7 +167,7 @@ class AlphaFold2(nn.Module):
         num_seq_tokens=num_tokens,
         num_msa_tokens=num_msa_tokens,
         r_max=relative_pos_r_max,
-        s_max=relative_pos_s_max
+        s_max=env('profold2_relative_pos_s_max', defval=relative_pos_s_max, dtype=int)
     )
 
     # main trunk modules
