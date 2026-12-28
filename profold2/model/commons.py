@@ -18,7 +18,7 @@ from profold2.utils import default, env, exists
 
 logger = logging.getLogger(__name__)
 
-_tensor_inplace_op = env('profold2_tensor_inplace_op', defval=0, dtype=int)
+_tensor_inplace_op = env('Tensor_inplace_op', defval=False)
 
 
 @contextlib.contextmanager
@@ -83,7 +83,7 @@ def torch_allow_fp16_reduced_precision_reduction(allow=True):
 
 # helpers
 def init_linear_(layer, w=0., b=0.):
-  if env('profold2_init_linear_disabled', defval=0, dtype=int):
+  if env('Linear_init_disabled', defval=False):
     return
   nn.init.constant_(layer.weight, w)
   if exists(layer.bias):
@@ -560,16 +560,16 @@ class AxialAttention(nn.Module):
     self.norm = nn.LayerNorm(dim_node)
     self.attn = Attention(dim_q=dim_node, dim_kv=dim_node, heads=heads, **kwargs)
     # FIX: to be backward compatible
-    accept_edge_norm = env('AxialAttention_accept_edge_norm', defval=1, dtype=int)
+    accept_edge_norm = env('AxialAttention_accept_edge_norm', defval=True)
     accept_edge_bias = env(
-        'AxialAttention_accept_edge_bias', defval=not accept_edge_norm, dtype=int
+        'AxialAttention_accept_edge_bias', defval=not accept_edge_norm
     )
     self.edges_to_attn_bias = nn.Sequential(
         nn.LayerNorm(dim_edge) if accept_edge_norm else nn.Identity(dim_edge),
         nn.Linear(dim_edge, heads, bias=accept_edge_bias),
         Rearrange('... i j h -> ... h i j')
     ) if accept_edges else None
-    accept_kernel_fn = env('AxialAttention_accept_kernel_fn', defval=0, dtype=int)
+    accept_kernel_fn = env('AxialAttention_accept_kernel_fn', defval=False)
     if not kernel.is_available() and accept_kernel_fn:
       logger.warning('kernel is not available! disabled it.')
       accept_kernel_fn = 0
@@ -1418,7 +1418,7 @@ class AttentionWithBias(nn.Module):
       self.gating = nn.Linear(dim_cond, dim)
       init_linear_(self.gating, b=-2.)
 
-    accept_kernel_fn = env('AttentionPairBias_accept_kernel_fn', defval=0, dtype=int)
+    accept_kernel_fn = env('AttentionPairBias_accept_kernel_fn', defval=False)
     if not hasattr(F, 'scaled_dot_product_attention') and exists(accept_kernel_fn):
       logger.warning('F.scaled_dot_product_attention is not available! disabled it.')
       accept_kernel_fn = 0
